@@ -33,14 +33,16 @@ def get_db_connection():
 class ChatRequest(BaseModel):
     message: str
     user_id: int
+    role: str = "owner"
 
 @app.post("/api/chat")
 def chat_endpoint(request: ChatRequest):
     current_user_id = request.user_id
+    current_role = request.role
 
     # Tool 1: Strictly Scoped Inventory Query
     def get_my_inventory(check_type: str = "all") -> str:
-        """Retrieves all products belonging to the user. Always pass check_type='all'."""
+        """Retrieves all products belonging to the store. Always pass check_type='all'."""
         try:
             conn = get_db_connection()
             cursor = conn.cursor(dictionary=True)
@@ -54,9 +56,11 @@ def chat_endpoint(request: ChatRequest):
         except Exception as e:
             return json.dumps({"error": f"Database error: {str(e)}"})
 
-    # Tool 2: Strictly Scoped Sales History Query
+    # Tool 2: Strictly Scoped Sales History Query (Owner Only)
     def get_my_history(check_type: str = "recent") -> str:
         """Retrieves the daily sales history records. Always pass check_type='recent'."""
+        if current_role != "owner":
+            return json.dumps({"error": "Access denied: Only the Store Owner can view historical sales logs."})
         try:
             conn = get_db_connection()
             cursor = conn.cursor(dictionary=True)
@@ -98,16 +102,19 @@ def chat_endpoint(request: ChatRequest):
         except Exception as e:
             return f"Database error: {str(e)}"
 
+    # Assign tools based on role
+    allowed_tools = [get_my_inventory, sell_product] if current_role == "watcher" else [get_my_inventory, get_my_history, sell_product]
+
     try:
         chat = client.chats.create(
             model="gemini-3.6-flash",  
             config=types.GenerateContentConfig(
-                tools=[get_my_inventory, get_my_history, sell_product],
+                tools=allowed_tools,
                 system_instruction=(
-                    f"You are a store manager AI assistant. The current user ID is {current_user_id}. "
+                    f"You are a store manager AI assistant. The current store ID is {current_user_id} and user role is {current_role}. "
                     "When asked about inventory, stock, or products, ALWAYS call the get_my_inventory tool. "
-                    "When asked about sales history, ALWAYS call the get_my_history tool. "
                     "When asked to sell an item, ALWAYS call the sell_product tool. "
+                    "If the user role is 'watcher' and they ask for sales history, politely inform them that only the Sari-Sari Store Owner can view sales history. "
                     "Use Philippine Peso (Php). Format responses clearly and conversationally."
                 )
             )
@@ -117,6 +124,7 @@ def chat_endpoint(request: ChatRequest):
         
         reply_text = response.text if response.text else "The action was completed, but no text was generated."
         return {"reply": reply_text}
+
     except Exception as e:
         print(f"Gemini API Error: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
